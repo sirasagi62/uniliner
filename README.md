@@ -9,15 +9,11 @@ A cli tool that translates natural language into a executable Bash one-liner usi
   - **Auto-Fix**: If a command fails, Uniliner can automatically attempt to generate a fix based on the error output.
   - **Customizable**: Configure the model, provider, keybindings, and more via a simple `config.toml` file.
 
------
-
 ## Installation
 
 1.  Clone the repository
 2.  Copy or place a symbolic link to `uniliner` at any location included in PATH..
 3.  (Optional) Set an alias for `uniliner="rlwrap uniliner"`
-
------
 
 ## Configuration
 First, copy default-config.toml in this repository to `~/.config/uniliner/config.toml`.
@@ -29,7 +25,6 @@ You **must** edit this file to add your API key:
 <!-- end list -->
 * For detailed settings, please refer to default-config.toml.
 
------
 
 ## Usage
 
@@ -58,7 +53,6 @@ uniliner find all markdown files in my home directory and count them
   - **`[Empty Line] + Enter`**: Executes the last generated command. You will be prompted for confirmation before running.
   - **`e + Enter`**: Shows a detailed explanation of the last generated command.
 
------
 
 ## License
 
