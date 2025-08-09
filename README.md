@@ -9,8 +9,11 @@ A cli tool that translates natural language into a executable Bash one-liner usi
   - **Auto-Fix**: If a command fails, Uniliner can automatically attempt to generate a fix based on the error output.
   - **Customizable**: Configure the model, provider, keybindings, and more via a simple `config.toml` file.
 
-## Installation
+## Prerequisites
+  - `requests` library
+  - If you are using Python < 3.11, `tomli`
 
+## Installation
 1.  Clone this repository
 2.  Copy or place a symbolic link to `uniliner` at any location included in PATH.
 3.  (Optional) Set an alias for `uniliner="rlwrap uniliner"`
