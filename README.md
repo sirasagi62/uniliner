@@ -11,12 +11,12 @@ A cli tool that translates natural language into a executable Bash one-liner usi
 
 ## Installation
 
-1.  Clone the repository
-2.  Copy or place a symbolic link to `uniliner` at any location included in PATH..
+1.  Clone this repository
+2.  Copy or place a symbolic link to `uniliner` at any location included in PATH.
 3.  (Optional) Set an alias for `uniliner="rlwrap uniliner"`
 
 ## Configuration
-First, copy default-config.toml in this repository to `~/.config/uniliner/config.toml`.
+First, copy `default-config.toml` in this repository to `~/.config/uniliner/config.toml`.
 
 You **must** edit this file to add your API key:
 1.  Get a free API key from [OpenRouter.ai](https://openrouter.ai/keys).
