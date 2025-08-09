@@ -22,12 +22,11 @@ A cli tool that translates natural language into a executable Bash one-liner usi
 First, copy `default-config.toml` in this repository to `~/.config/uniliner/config.toml`.
 
 You **must** edit this file to add your API key:
-1.  Get a free API key from [OpenRouter.ai](https://openrouter.ai/keys).
+1.  Get an API key from [OpenRouter.ai](https://openrouter.ai/keys).
 2.  Open the `config.toml` file and paste your key into the `key` field.
 
 <!-- end list -->
 * For detailed settings, please refer to default-config.toml.
-
 
 ## Usage
 
@@ -60,5 +59,5 @@ uniliner find all markdown files in my home directory and count them
 ## License
 
 You can use this work under the terms of either:
-  - **[CC0-1.0 Universal](https://www.google.com/search?q=LICENSE-CC0)**
-  - **[The Unlicense](https://www.google.com/search?q=LICENSE-UNLICENSE)**
+  - **[CC0-1.0 Universal](LICENSE-CC0.txt)**
+  - **[The Unlicense](LICENSE-UNLICENSE.txt)**
