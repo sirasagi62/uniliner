@@ -1,0 +1,31 @@
+[api]
+# Get your API key from https://openrouter.ai/keys and place it here.
+key = ""
+
+# For the best performance in terms of speed, I recommend using the default model 
+# openai/gpt-oss-20b provided by Groq. You can, of course, change these settings
+# in the config.toml file to any model available on OpenRouter.ai.
+model = "openai/gpt-oss-20b"
+provider = "groq"
+timeout_s = 10
+
+[app]
+auto_retry_on_error = true
+stderr_tail_limit = 4096
+max_retries = 3
+
+[keybindings]
+# Special actions triggered by user input.
+# An empty string for 'execute' means pressing Enter on an empty line.
+execute = ""
+explain = "e"
+
+[preferences]
+# -- Example, not included in default config --
+
+# instructions = [
+#   "Prefer 'fd' over 'find' for finding files if applicable.",
+#   "Prefer 'ripgrep' (rg) over 'grep' for searching within file contents.",
+#   "Prefer 'bat' over 'cat' for displaying file contents with syntax highlighting.",
+#   "When sorting numerically, always use the '-h' or '--human-numeric-sort' flag if available."
+# ]

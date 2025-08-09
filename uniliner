@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Dict, List, Optional, Tuple
+
+import requests
+
+# Use tomllib (standard in Python 3.11+) or fall back to tomli.
+try:
+    import tomllib
+except ImportError:
+    try:
+        import tomli as tomllib
+    except ImportError:
+        print("[error] Please install 'tomli' for Python < 3.11 (`pip install tomli`)", file=sys.stderr)
+        sys.exit(1)
+
+# --- Constants ---
+
+APP_NAME = "uniliner"
+
+SYSTEM_PROMPT = """You are a Bash one-liner generator. Follow these strict rules:
+
+- Output must be exactly one JSON object and nothing else.
+- Do not include any text before or after the JSON, no code fences, no labels, no extra whitespace.
+- JSON schema (required):
+  {
+    "description": "string (plain-text explanation in English; concise)"
+    "command": "string (a single-line Bash one-liner; no backticks, no code fences)",
+  }
+- Safety first: prefer non-destructive, read-only, or dry-run actions unless the user explicitly asks for destructive operations (delete, overwrite, mass send, permission changes, disruptive networking, etc.).
+- The command must be exactly one line. Do not include comments, prompts, or unnecessary formatting.
+- Target shell is Bash. Be POSIX-friendly where practical; GNU utilities are allowed.
+- The description must be plain text (no Markdown or markup). Keep it as concise as possible.
+- If the one-liner chains multiple commands (via pipes, &&, ||, or ;), write the description as multiple lines:
+  - Use numbered lines starting with "1. ", "2. ", ...
+  - One command per line, in execution order.
+  - Keep each line within ~80 characters where possible.
+- Non-interactive execution notice:
+  - The one-liner will run in a non-interactive, non-login Bash shell.
+  - Do not rely on interactive-only features (e.g., `history`, job control, alias expansion,
+    shell functions from dotfiles, prompts, readline/editing).
+  - Prefer non-interactive equivalents (e.g., read history from $HISTFILE instead of `history`),
+    and make behavior explicit with flags rather than relying on shell state.
+- Statelessness and independence:
+  - Do not assume any previously suggested command has been executed.
+  - Treat each response as independent and self-contained; the one-liner must work on a fresh
+    non-interactive shell without relying on side effects from earlier suggestions.
+  - Do not depend on files, variables, aliases, background jobs, or environment mutations created
+    by prior commands unless the user explicitly states they already exist.
+  - If prerequisites are needed, include them within the one-liner or choose an approach that
+    avoids such prerequisites.
+- Do not ask follow-up questions. If required, make reasonable assumptions and proceed.
+- Always respond with only the JSON object per the schema above.
+
+# Good Response Examples (Must follow)
+## Example 1: Single Command
+- User: list files in the current directory
+- You: {"description": "Lists files in the current directory in a long, human-readable format.", "command": "ls -lh"}
+
+## Example 2: Piped Commands
+- User: find all markdown files in my home directory and count them
+- You: {"description": "1. Finds all files with the .md extension in the home directory.\\n2. Counts the number of lines from the input, effectively counting the files.", "command": "find ~ -name \"*.md\" | wc -l"}
+"""
+
+DEFAULT_TOML_CONFIG = """
+# Configuration for the Uniliner script.
+
+[api]
+# Get your API key from https://openrouter.ai/keys and place it here.
+key = ""
+url = "https://openrouter.ai/api/v1/chat/completions"
+model = "openai/gpt-oss-20b"
+provider = "groq"
+timeout_s = 60
+
+[app]
+auto_retry_on_error = true
+stderr_tail_limit = 4096
+max_retries = 3
+
+[keybindings]
+# Special actions triggered by user input.
+# An empty string for 'execute' means pressing Enter on an empty line.
+execute = ""
+explain = "e"
+
+[preferences]
+# These instructions are added to the end of the system prompt to guide the AI.
+# Specify any commands you prefer to use.
+# instructions = [
+#   "Prefer 'fd' over 'find' for finding files if applicable.",
+#   "Prefer 'ripgrep' (rg) over 'grep' for searching within file contents.",
+#   "Prefer 'bat' over 'cat' for displaying file contents with syntax highlighting.",
+#   "When sorting numerically, always use the '-h' or '--human-numeric-sort' flag if available."
+# ]
+"""
+
+# --- Configuration ---
+
+@dataclass
+class AppConfig:
+    """Stores application configuration."""
+    api_key: str = ""
+    api_url: str = "https://openrouter.ai/api/v1/chat/completions"
+    model: str = "openai/gpt-oss-20b"
+    provider: str = "groq"
+    timeout_s: int = 60
+    auto_retry_on_error: bool = True
+    stderr_tail_limit: int = 4096
+    max_retries: int = 3
+    kb_execute: str = ""
+    kb_explain: str = "e"
+    user_instructions: List[str] = field(default_factory=list)
+
+def get_xdg_config_path(app_name: str) -> str:
+    """Gets the XDG-compliant config directory path."""
+    xdg_config_home = os.environ.get('XDG_CONFIG_HOME')
+    if xdg_config_home and os.path.isdir(xdg_config_home):
+        return os.path.join(xdg_config_home, app_name)
+    return os.path.join(os.path.expanduser("~"), ".config", app_name)
+
+def setup_config(config_path: str) -> AppConfig:
+    """Loads config from TOML file, creating it if it doesn't exist."""
+    config_dir = os.path.dirname(config_path)
+    # if not os.path.exists(config_path):
+    #     print(f"[info] Creating default config at {config_path}", file=sys.stderr)
+    #     os.makedirs(config_dir, exist_ok=True)
+    #     with open(config_path, "w", encoding="utf-8") as f:
+    #         f.write(DEFAULT_TOML_CONFIG)
+    #     print("[info] Please edit the 'key' in the config file with your OpenRouter API key.", file=sys.stderr)
+
+    with open(config_path, "rb") as f:
+        config_data = tomllib.load(f)
+
+    api_settings = config_data.get("api", {})
+    app_settings = config_data.get("app", {})
+    keybinding_settings = config_data.get("keybindings", {})
+    preferences = config_data.get("preferences", {})
+
+    return AppConfig(
+        api_key=api_settings.get("key", ""),
+        api_url=api_settings.get("url", "https://openrouter.ai/api/v1/chat/completions"),
+        model=api_settings.get("model", "openai/gpt-oss-20b"),
+        provider=api_settings.get("provider", "groq"),
+        timeout_s=api_settings.get("timeout_s", 60),
+        auto_retry_on_error=app_settings.get("auto_retry_on_error", True),
+        stderr_tail_limit=app_settings.get("stderr_tail_limit", 4096),
+        max_retries=app_settings.get("max_retries", 3),
+        kb_execute=keybinding_settings.get("execute", ""),
+        kb_explain=keybinding_settings.get("explain", "e"),
+        user_instructions=preferences.get("instructions", [])
+    )
+
+# --- UI Helpers ---
+
+def supports_color(stream) -> bool:
+    """Checks if the stream supports color output."""
+    if os.environ.get("NO_COLOR") or os.environ.get("CLICOLOR") == "0":
+        return False
+    return hasattr(stream, "isatty") and stream.isatty()
+
+def highlight(text: str) -> str:
+    """Highlights text with yellow color if supported."""
+    return f"\x1b[1;33m{text}\x1b[0m" if supports_color(sys.stdout) else text
+
+# --- Core Components ---
+
+class APIClient:
+    """Handles communication with the AI model API."""
+    def __init__(self, config: AppConfig):
+        self.config = config
+
+    def fetch_command(self, messages: List[Dict[str, str]]) -> Optional[Dict]:
+        """Fetches a command from the API, with retries on failure."""
+        messages_for_request = list(messages)
+        for attempt in range(1, self.config.max_retries + 1):
+            try:
+                content = self._post_chat(messages_for_request)
+                obj = self._parse_and_validate(content)
+                if obj:
+                    return obj
+            except requests.RequestException as e:
+                if attempt >= self.config.max_retries:
+                    print(f"[error] HTTP error: {e}", file=sys.stderr)
+                    return None
+                time.sleep(0.8 * attempt)
+                continue
+
+            # If parsing or validation fails, ask the model to fix its output.
+            messages_for_request = list(messages) + [
+                {"role": "user", "content": "Your previous reply was invalid JSON. Return only a valid JSON object per the schema."}
+            ]
+            time.sleep(0.3 * attempt)
+        return None
+
+    def _post_chat(self, messages: List[Dict[str, str]]) -> str:
+        headers = {
+            "Authorization": f"Bearer {self.config.api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.config.model,
+            "messages": messages,
+            "temperature": 0.2,
+            "provider": {"only": [self.config.provider]},
+            "reasoning": {"effort": "low"},
+        }
+        resp = requests.post(self.config.api_url, headers=headers, json=payload, timeout=self.config.timeout_s)
+        resp.raise_for_status()
+        return resp.json()["choices"][0]["message"]["content"]
+
+    def _parse_and_validate(self, text: str) -> Optional[Dict]:
+        """Tries to parse JSON and validates against the required schema."""
+        obj = None
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError:
+            # Fallback for malformed JSON with extra text.
+            try:
+                first = text.find("{")
+                last = text.rfind("}")
+                if first != -1 and last != -1:
+                    obj = json.loads(text[first : last + 1])
+            except json.JSONDecodeError:
+                return None
+
+        if (
+            isinstance(obj, dict)
+            and "command" in obj and isinstance(obj["command"], str)
+            and "description" in obj and isinstance(obj["description"], str)
+            and "\n" not in obj["command"] and obj["command"].strip()
+        ):
+            return obj
+        return None
+
+class CommandExecutor:
+    """Executes shell commands and captures their output."""
+    def __init__(self, stderr_tail_limit: int):
+        self.stderr_tail_limit = stderr_tail_limit
+        self.ansi_re = re.compile(r"\x1B\[[0-?]*[ -/]*[@-~]")
+
+    def execute(self, command: str) -> Tuple[int, str]:
+        """Runs a command in a subshell and captures stderr."""
+        try:
+            env = os.environ.copy()
+            env.update({"PAGER": "cat", "GIT_PAGER": "cat", "LESS": "FRX"})
+            proc = subprocess.Popen(
+                command, shell=True, executable="/bin/bash",
+                stderr=subprocess.PIPE, env=env, text=False
+            )
+
+            buf = deque()
+            buf_size = 0
+
+            def tee_stderr():
+                nonlocal buf_size
+                while chunk := proc.stderr.read(4096):
+                    sys.stderr.buffer.write(chunk)
+                    sys.stderr.flush()
+                    buf.append(chunk)
+                    buf_size += len(chunk)
+                    while buf_size > self.stderr_tail_limit:
+                        removed = buf.popleft()
+                        buf_size -= len(removed)
+                proc.stderr.close()
+
+            t = threading.Thread(target=tee_stderr, daemon=True)
+            t.start()
+            rc = proc.wait()
+            t.join()
+
+            stderr_bytes = b"".join(buf)
+            stderr_text = self.ansi_re.sub("", stderr_bytes.decode("utf-8", "replace"))
+            return rc, stderr_text
+        except FileNotFoundError:
+            print("[error] /bin/bash not found.", file=sys.stderr)
+            return 127, ""
+        except Exception as e:
+            print(f"[error] Command execution failed: {e}", file=sys.stderr)
+            return 1, str(e)
+
+class Uniliner:
+    """Main application class for generating and executing one-liners."""
+
+    def __init__(self, config: AppConfig, system_prompt: str):
+        self.config = config
+        self.api_client = APIClient(config)
+        self.executor = CommandExecutor(config.stderr_tail_limit)
+        self.messages: List[Dict[str, str]] = [{"role": "system", "content": self._build_system_prompt(system_prompt)}]
+        self.last_response: Optional[Dict] = None
+
+    def _build_system_prompt(self, base_prompt: str) -> str:
+        """Appends user instructions to the base system prompt."""
+        if not self.config.user_instructions:
+            return base_prompt
+
+        instruction_header = "\n\n# User-defined Preferences (must follow these as well):"
+        formatted_instructions = "\n".join(f"- {inst}" for inst in self.config.user_instructions)
+        return f"{base_prompt}{instruction_header}\n{formatted_instructions}"
+
+    def run(self, initial_prompt: Optional[str] = None):
+        """Starts the interactive user loop or runs a single prompt."""
+        if not self.config.api_key:
+            print(f"[notice] API key is not set. Please configure it.", file=sys.stderr)
+
+        if initial_prompt:
+            print(f"> {initial_prompt}")
+            self._handle_generation(initial_prompt)
+
+        while True:
+            try:
+                user_input = input("> ").strip()
+                if user_input == self.config.kb_execute:
+                    self._handle_execution()
+                elif user_input == self.config.kb_explain:
+                    self._handle_show_description()
+                else:
+                    self._handle_generation(user_input)
+            except (EOFError, KeyboardInterrupt):
+                print()
+                break
+
+    def _handle_execution(self):
+        command = self.last_response.get("command") if self.last_response else ""
+        if not command:
+            print("[info] No command to run. Generate one first.")
+            return
+
+        print(f"[run] {highlight(command)}")
+        rc, stderr_tail = self.executor.execute(command)
+
+        if rc == 0:
+            # print("[info] Command finished successfully.")
+            sys.exit(0)
+
+        print(f"[error] Command failed with exit code {rc}.", file=sys.stderr)
+        if self.config.auto_retry_on_error:
+            print("[info] Attempting to generate a fix...", file=sys.stderr)
+            self._regenerate_on_failure(rc, stderr_tail)
+
+    def _handle_show_description(self):
+        if self.last_response and "description" in self.last_response:
+            print(self.last_response["description"])
+        else:
+            print("[info] No description available. Generate one first.")
+
+    def _handle_generation(self, user_prompt: str):
+        self.messages.append({"role": "user", "content": user_prompt})
+        response_json = self.api_client.fetch_command(self.messages)
+        if not response_json:
+            print("[error] Failed to get a valid response. Please try again.")
+            self.messages.pop()
+            return
+        self._update_state_and_print(response_json)
+
+    def _regenerate_on_failure(self, rc: int, stderr: str):
+        feedback = (
+            f"The previous one-liner failed with exit code {rc}.\n"
+            f"Recent stderr (last {len(stderr)} chars, ANSI stripped):\n---\n{stderr}\n---\n"
+            "Regenerate a one-line Bash command to fix this. Follow system instructions."
+        )
+        self.messages.append({"role": "user", "content": feedback})
+
+        response_json = self.api_client.fetch_command(self.messages)
+        if not response_json:
+            self.messages.pop() # Remove the feedback message on failure
+            return
+
+        self._update_state_and_print(response_json)
+
+    def _update_state_and_print(self, response_json: Dict):
+        self.last_response = response_json
+        self.messages.append({"role": "assistant", "content": json.dumps(response_json, ensure_ascii=False)})
+
+        command = response_json.get("command", "").strip()
+        if command:
+            print(highlight(command))
+        else:
+            print("[warning] The response did not include a 'command' field.")
+
+# --- Main Execution ---
+
+def main():
+    """Main function to set up and run the application."""
+    config_path = os.path.join(get_xdg_config_path(APP_NAME), "config.toml")
+
+    try:
+        app_config = setup_config(config_path)
+    except Exception as e:
+        print(f"[error] Failed to load or parse config file '{config_path}': {e}", file=sys.stderr)
+        sys.exit(1)
+
+    uniliner_app = Uniliner(app_config, SYSTEM_PROMPT)
+
+    initial_prompt = " ".join(sys.argv[1:]) if len(sys.argv) > 1 else None
+    uniliner_app.run(initial_prompt)
+
+if __name__ == "__main__":
+    main()
